@@ -66,6 +66,7 @@ game build потрібен **перед** server dev/typecheck/test/build.
 | --- | --- |
 | `createInitialState(players, rules, random)` | Формує повний початковий GameState. |
 | `applyCommand(state, command, random)` | Застосовує валідну команду та повертає `applied`, `rejected` або контрактний `unchanged`. |
+| `getLegalActions(state, actorPlayerId)` | Персональні підказки готових/умовних команд та обмеження для форм скидання/торгівлі. |
 | `parseRules(version, value)`, `parseState(version, value)` | Строгі persisted codecs v1, відхиляють невідому версію. |
 | `gameCommandSchema`, `parseDomainEvent(version, value)` | Валідація command/event envelope і payload. |
 | `deriveVictoryPoints(state, playerId)` | Повний рахунок, включно з прихованими VP-картами. |
@@ -543,6 +544,90 @@ export function projectEvent(event: StoredGameEvent, viewerPlayerId: string) {
 тільки після окремої перевірки game membership; payload допустимий, бо
 він уже пройшов вузький codec та policy видимості.
 
+### 6.1. Персональні підказки команд (legal actions)
+
+Рушій експортує `getLegalActions(state, actorPlayerId): LegalActions`.
+Викликати його після авторизації та читання перевіреного committed snapshot.
+Функція не потребує server RNG, не змінює стан, не створює persisted events
+і не виконує реального ходу. Для UI цього достатньо, щоб підсвітити
+допустимі позиції, кнопки, цілі і можливі види обміну; правила не потрібно
+дублювати у браузері.
+
+Пропонований DTO для додавання до існуючої персональної проєкції:
+`legalActions` з точними даними типу `LegalActions`, прив'язаними до
+того самого `gameId` і `version`. При окремому запиті обгорнути результат
+ідентифікаторами партії та версією. Серверний mapper, приклад:
+
+```ts
+import { getLegalActions, type GameState, type GameRules, type LegalActions } from '@catan/game';
+import { RepositoryError, type StoredGame } from '../db/index.js';
+
+export function projectLegalActions(
+  game: StoredGame<GameState, GameRules>,
+  viewerPlayerId: string,
+): { gameId: string; version: number; legalActions: LegalActions } {
+  if (!game.currentState.players.some(player => player.id === viewerPlayerId)) {
+    throw new RepositoryError('FORBIDDEN', 'Game membership required');
+  }
+  return {
+    gameId: game.id,
+    version: game.version,
+    legalActions: getLegalActions(game.currentState, viewerPlayerId),
+  };
+}
+```
+
+`viewerPlayerId` отримувати зі зв'язку автентифікованого userId з
+GamePlayer у server service. Не брати його з довільного поля запиту.
+Mapper викликається після перевірки membership та узгодженості roster.
+Повернути тільки цей DTO конкретному отримувачу; не обчислювати й не
+передавати масив підказок усіх гравців. У `packages/shared` узгодити
+strict Zod-контракт із дискримінатором `type` для конкретних payload,
+без поля actor; не повертати пробні переходи, RNG чи приватні дані інших.
+
+Вигляд пропонованої відповіді для фази `roll` (приклад):
+
+```json
+{
+  "gameId": "4efcfb5e-4ce0-4dc8-8c40-17d8860894c8",
+  "version": 13,
+  "legalActions": {
+    "commands": [{ "type": "ROLL_DICE", "payload": {} }],
+    "conditionalCommands": [],
+    "discard": null,
+    "tradeOffer": null
+  }
+}
+```
+
+Фронтенд використовує поля так:
+
+| Поле | UI та перевірка |
+| --- | --- |
+| `commands` | Готові payload для кнопок, placement, вибору жертви, bank trade, карт розвитку. |
+| `conditionalCommands` | Кнопка прийняття пропозиції; може відхилятися навіть без зміни version через відсутність обіцяних карт в автора. |
+| `discard` | Форма вибору `resources` із сумою `required` і максимумом кожного ресурсу з `available`. |
+| `tradeOffer` | Форма `OFFER_TRADE`: `give` і `want` непорожні, без спільних типів ресурсів; `give` в межах `available`; адресат із `targetPlayerIds` або `null`; унікальний `offerId`. |
+
+`available` в обох формах — лише власні ресурси отримувача. Кожен
+`ResourceCounts` має всі п'ять полів, включно з нулями.
+`conditionalCommands` навмисно не перевіряє приватні ресурси автора
+пропозиції, щоб доступність кнопки не розкривала його руку. Список цілей
+також не залежить від їхніх рук. Окремі підказки морського обміну та
+року достатку базуються на доступності банку; у поточному контракті
+цей сигнал вважається публічною інформацією. Якщо політика приватності
+зміниться, контракт підказок потребуватиме повторного узгодження.
+
+Після вибору конкретної дії фронтенд надсилає звичайний запит
+`{ expectedVersion, type, payload }` із версією, для якої отримано
+підказку. На 409 оновити стан та підказки; на відхилення 422 показати
+безпечне повідомлення і за потреби повторно отримати актуальний DTO.
+Сервер **завжди** повторно перевіряє команду через `applyCommand`
+та DAL; не використовує клієнтські кнопки або надані підказки як доказ
+авторизації. Інвалідувати їх після будь-якої зміни gameId/version,
+включно з rematch. Для завершення гри функція повертає порожні збірки,
+форми відсутні. Фронтенд, server routes та DTO ще не реалізовані.
+
 ## 7. HTTP/Socket.IO межа (пропозиція для узгодження)
 
 Існуючі routes ще не реалізують game API, тому назви нижче є пропозицією,
@@ -551,7 +636,7 @@ export function projectEvent(event: StoredGameEvent, viewerPlayerId: string) {
 | API | Use case |
 | --- | --- |
 | `POST /rooms/:roomId/start` | Host запускає партію з expectedRoomVersion. |
-| `GET /games/:gameId` | Член партії отримує власну проєкцію/version. |
+| `GET /games/:gameId` | Член партії отримує власну проєкцію/version та персональні legal actions (пропозиція). |
 | `POST /games/:gameId/commands` | Єдиний endpoint із type/payload/expectedVersion. |
 | `GET /games/:gameId/events?cursor=...` | Фільтрована history. |
 | Socket join-game + game update | Підписка після перевірки membership, committed snapshot/events. |
@@ -584,6 +669,8 @@ HTTP та Socket.IO command handling повинні викликати той с
 | 3/4 ready гравці, start; duplicate start | Одна Game, roster, один GAME_STARTED, Room active; duplicate 409. |
 | Setup → dice → legal command | Persisted snapshot і події атомарні; game.version +1; JSON round-trip. |
 | Невалідний хід або чужий actor | Відхилено; жодних нових events/змін version. |
+| Legal actions та stale hints | Персональні підказки отримує лише їхній гравець; version збігається зі snapshot; команда повторно перевіряється. |
+| Автор trade вже витратив обіцяні карти | Умовна підказка прийняття не змінюється через приватну руку автора; дійсна спроба може бути відхилена без запису. |
 | Дві одночасні команди з однаковою version | Лише одна committed; друга 409, без повторного застосування. |
 | Roll 7, steal, development draw | Приватний payload бачать тільки потрібні учасники; чужий hand/deck недоступні. |
 | Winner | Один VICTORY_REACHED і GAME_FINISHED в одній транзакції; Game finished, Room waiting, ready false. |
@@ -598,8 +685,14 @@ build та `npm test --workspace @catan/server`. Для DAL tests визначи
 
 На engine-коміті 6182b70: 48 unit/integration tests ядра пройшли;
 детермінована повна симуляція дала 312 прийнятих команд і 10 VP на 96-му ході.
+Наступне розширення тестів ядра: 4 звичайні повні симуляції, 24 у
+режимі `CATAN_STRESS=1` (3/4 гравці, 12 seed). Перевірений stress-запуск
+завершив усі 24 партії перемогою, за 7 589 прийнятих команд і 2 171
+завершений хід. Додатково 390 команд у цих партіях звірено з getLegalActions.
+Поточний звичайний набір містить 60 тестів ядра; усі пройшли.
+Команда запуску та межі перевірки — в ENGINE.md.
 25 наявних server tests пройшли; 20 PostgreSQL tests не запускалися без
-тестової БД. TypeScript приклади codec/start/command/projection перевірено
+тестової БД. TypeScript приклади codec/start/command/projection/legalActions перевірено
 на сумісність із поточними server types. Це підтверджує ядро, але **не** готовність online integration.
 
 Додаткове джерело: [SERVER_DATABASE_CONTRACTS.md](../database/SERVER_DATABASE_CONTRACTS.md),

@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { applyCommand, createInitialState } from '../src/engine.js';
 import { deriveVictoryPoints } from '../src/awards.js';
+import { getLegalActions } from '../src/legal-actions.js';
 import { defaultGameRules } from '../src/rules.js';
 import { parseDomainEvent, parseState } from '../src/schemas.js';
 import type { Resource, Vertex } from '../src/board.js';
@@ -35,22 +36,41 @@ function pips(state: GameState, vertex: Vertex): number {
   return tiles.reduce((sum, tile) => sum + 6 - Math.abs(7 - tile.number!), 0) + kinds.size * 2;
 }
 
-it('simulates a deterministic real command-only game with invariant checks after every move', () => {
-  const rng = seeded(42);
+function simulateMatch(seed: number, playerCount: number, turnLimit: number) {
+  const rng = seeded(seed);
   let state = createInitialState(
-    ['a', 'b', 'c'].map((id, turnOrder) => ({
+    ['a', 'b', 'c', 'd'].slice(0, playerCount).map((id, turnOrder) => ({
       id,
       userId: id,
       turnOrder,
-      color: ['red', 'blue', 'orange'][turnOrder]!,
+      color: ['red', 'blue', 'orange', 'white'][turnOrder]!,
     })),
     defaultGameRules,
     rng,
   );
   let commands = 0;
+  let hintChecks = 0;
   const counts = new Map<GameCommand['type'], number>();
   function invoke(command: GameCommand): void {
     const original = structuredClone(state);
+    if (commands % 20 === 0 && command.actorPlayerId !== null) {
+      const hints = getLegalActions(state, command.actorPlayerId);
+      if (command.type === 'DISCARD_RESOURCES') {
+        expect(hints.discard).not.toBeNull();
+        expect(hints.discard!.required).toBe(
+          Object.values(command.payload.resources).reduce((a, b) => a + b, 0),
+        );
+        expect(affordable(hints.discard!.available, command.payload.resources)).toBe(true);
+      } else if (command.type === 'OFFER_TRADE') {
+        expect(hints.tradeOffer).not.toBeNull();
+      } else if (command.type === 'ACCEPT_TRADE') {
+        expect(hints.conditionalCommands).toContainEqual({ type: command.type, payload: command.payload });
+      } else {
+        expect(hints.commands).toContainEqual({ type: command.type, payload: command.payload });
+      }
+      expect(state).toEqual(original);
+      hintChecks++;
+    }
     const result = applyCommand(state, command, rng);
     if (result.kind !== 'applied')
       throw new Error(`Turn ${state.turn.number}, ${command.type}: ${JSON.stringify(result)}`);
@@ -138,7 +158,7 @@ it('simulates a deterministic real command-only game with invariant checks after
   }
 
   let completedTurns = 0;
-  while (state.phase === 'main' && completedTurns < 240) {
+  while (state.phase === 'main' && completedTurns < turnLimit) {
     const actor = state.turn.playerId;
     invoke({ type: 'ROLL_DICE', actorPlayerId: actor, payload: {} });
     resolveRobber(actor);
@@ -243,17 +263,37 @@ it('simulates a deterministic real command-only game with invariant checks after
       completedTurns++;
     }
   }
-  console.info('Simulation', {
-    completedTurns,
-    commands,
-    winner: state.winner,
-    points: state.players.map((p) => deriveVictoryPoints(state, p.id)),
-    counts: Object.fromEntries(counts),
-  });
+  const points = state.players.map((p) => deriveVictoryPoints(state, p.id));
   expect(commands).toBeGreaterThan(25);
-  expect(state.phase).toBe('finished');
-  expect(state.winner).not.toBeNull();
-  expect(deriveVictoryPoints(state, state.winner!)).toBeGreaterThanOrEqual(10);
+  const winner = state.winner;
+  if (winner !== null) {
+    expect(state.phase).toBe('finished');
+    expect(deriveVictoryPoints(state, winner)).toBeGreaterThanOrEqual(10);
+  }
   expect(counts.get('BUILD_ROAD') ?? 0).toBeGreaterThan(0);
   expect(counts.get('BUY_DEVELOPMENT_CARD') ?? 0).toBeGreaterThan(0);
-}, 30000);
+  return {
+    seed,
+    playerCount,
+    completedTurns,
+    commands,
+    hintChecks,
+    winner,
+    points,
+    counts: Object.fromEntries(counts),
+  };
+}
+
+const stress = process.env.CATAN_STRESS === '1';
+const seeds = stress ? [42, 7, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11] : [42, 7];
+const cases = [3, 4].flatMap((playerCount) => seeds.map((seed) => ({ seed, playerCount })));
+
+it.each(cases)(
+  'simulates a full $playerCount-player match with seed $seed',
+  ({ seed, playerCount }) => {
+    const result = simulateMatch(seed, playerCount, 480);
+    console.info('Simulation', JSON.stringify(result));
+    expect(result.winner, 'No winner before turn limit').not.toBeNull();
+  },
+  45000,
+);
