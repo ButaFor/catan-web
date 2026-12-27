@@ -217,6 +217,9 @@ server/application.
 
 ## Інтеграція, яку ще треба виконати
 
+Практичний гайд із прикладами server-side codec, start/command/finish та
+projection: [SERVER_INTEGRATION.md](SERVER_INTEGRATION.md).
+
 Реалізація цього пакета не підключає його до серверних маршрутів.
 На сервері вже є DAL з операціями для початку партії та збереження
 переходів; до нього необхідно підключити ігровий service та codec-адаптер.

@@ -117,6 +117,8 @@ npm test --workspace @catan/game
 
 Вхідний API, стан партії та межі інтеграції описані в
 [`docs/game/ENGINE.md`](docs/game/ENGINE.md).
+Для серверної інтеграції див.
+[`docs/game/SERVER_INTEGRATION.md`](docs/game/SERVER_INTEGRATION.md).
 
 Сервер надає технічний endpoint `GET /health` і перший вертикальний зріз
 авторизації:
