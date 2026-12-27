@@ -2,10 +2,11 @@
 
 Онлайн-гра Catan у 2D для 3–4 гравців із вебінтерфейсом для комп’ютерів і телефонів.
 
-Проєкт перебуває на початковому етапі. Репозиторій організований як npm
-workspaces; базові каркаси клієнта, сервера та спільних пакетів уже створені,
-а клієнт поки виводить лише «Hello World». Ігрові правила й функціональні
-модулі реалізовуватимуться поступово.
+Проєкт перебуває на етапі розробки. Репозиторій організований як npm
+workspaces. Сервер має авторизацію, лобі та шар доступу до PostgreSQL;
+ігрові правила базової гри реалізовані в окремому пакеті `@catan/game`.
+Інтеграція ігрового ядра із сервером та інтерфейс повноцінної партії
+залишаються окремим етапом.
 
 ## Стек
 
@@ -43,6 +44,7 @@ workspaces; базові каркаси клієнта, сервера та сп
 | `packages/shared/src/` | Публічні типи та схеми перевірки команд і відповідей |
 | `docs/api/` | Server architecture та HTTP/Socket.IO API contract для frontend |
 | `docs/database/` | Database architecture, contracts і persistence documentation |
+| `docs/game/` | Ігрове ядро: API, стан, команди, обмеження |
 | `deploy/` | Конфігурація Nginx, systemd та сценарії розгортання без секретів |
 | `.github/workflows/` | Перевірки pull request і деплой |
 
@@ -104,6 +106,17 @@ npm run typecheck
 npm run build
 npm test
 ```
+
+Окремо для чистого ігрового ядра:
+
+```bash
+npm run typecheck --workspace @catan/game
+npm run build --workspace @catan/game
+npm test --workspace @catan/game
+```
+
+Вхідний API, стан партії та межі інтеграції описані в
+[`docs/game/ENGINE.md`](docs/game/ENGINE.md).
 
 Сервер надає технічний endpoint `GET /health` і перший вертикальний зріз
 авторизації:
